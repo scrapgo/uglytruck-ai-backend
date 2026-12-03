@@ -514,9 +514,10 @@ async def webhook_call_agent(
             elif rec.get("status") == "Offer Accepted":
                 comm_subject_oa = (rec.get("communication_subject") or "")
                 if comm_subject_oa == "post_acceptance_documents":
-                    # ✅ BOS pipeline triggered this — Dale has attached "Seller Bill of Sale NEW".
-                    # communication_subject and communication_status=1 were already set by
-                    # handle_inbound_email_task. Let the email flow through normally.
+                    # ✅ Bill of Sale email: generated automatically on 'Offer Accepted'
+                    # (webhooks.handle_offer_accepted) or attached by hand by the team
+                    # ("Seller Bill of Sale NEW", handle_inbound_email_task). Both set
+                    # communication_subject and communication_status=1 first. Let it through.
                     print(f"✅ 'Offer Accepted' + 'post_acceptance_documents' for record_id={record_id}: BOS pipeline active, allowing document request email.")
                     rec['communication_status'] = 1
                 else:

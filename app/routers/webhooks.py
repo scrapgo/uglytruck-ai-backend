@@ -97,6 +97,83 @@ async def get_connection(database=None):
         database=database or settings.DB_NAME
     )
 
+async def handle_offer_accepted(conn, record_id: int):
+    """
+    Seller accepted the offer (status changed to 'Offer Accepted' in Quickbase).
+    1. Build the Seller Bill of Sale from the lead's Quickbase data.
+    2. Diane emails the seller ONE email: the Bill of Sale attached, asking for a copy of the
+       driver's license and the title (post_acceptance_documents template).
+    3. The team gets the 'Offer Accepted' alert with the same Bill of Sale attached.
+    If any step fails, the alert asks the team to send the Bill of Sale by hand instead (reply to
+    the alert with a file named "Seller Bill of Sale NEW"; that path is in handle_inbound_email_task).
+    The Quickbase status is not changed here.
+    """
+    from app.communication.conversation_repository import send_alert_to_dale
+    from app.utils.bill_of_sale import build_seller_bill_of_sale, seller_name
+
+    row = await conn.fetchrow(f'SELECT * FROM "{DB_TABLE_NAME}" WHERE record_id = $1', int(record_id))
+    if not row:
+        logging.warning(f"[EMAIL-FLOW][OfferAccepted] ⚠️ No DB row for record_id={record_id}; nothing sent")
+        return
+    row = dict(row)
+    name = seller_name(row)
+    offer_price = row.get("offer_price") or "N/A"
+    vin = row.get("vin") or "N/A"
+
+    bill_of_sale = None
+    sent = False
+    failure = None
+    if not row.get("seller_email"):
+        failure = "the lead has no seller email"
+    else:
+        try:
+            buyer_name = (user_config.get("bill_of_sale") or {}).get("buyer_name") or "UglyTruck.ai"
+            bill_of_sale = build_seller_bill_of_sale(row, buyer_name=buyer_name)
+            await conn.fetchrow(
+                Queries.UPDATE_RECORD.format(table_name=DB_TABLE_NAME, set_clause="communication_subject", where_key="record_id"),
+                "post_acceptance_documents", int(record_id),
+            )
+            await conn.fetchrow(
+                Queries.UPDATE_RECORD.format(table_name=DB_TABLE_NAME, set_clause="communication_status", where_key="record_id"),
+                1, int(record_id),
+            )
+            # Copy: the agent base64-encodes attachment content in place before sending.
+            await webhook_call_agent(
+                record_id=int(record_id),
+                set_missing_truck_none=True,
+                attachments=[dict(bill_of_sale)],
+            )
+            sent = True
+            logging.info(f"[EMAIL-FLOW][OfferAccepted] 📨 Bill of Sale + documents request sent to seller for record_id={record_id}")
+        except Exception as e:
+            failure = f"the automatic email failed ({e})"
+            logging.exception(f"[EMAIL-FLOW][OfferAccepted] ❌ Could not send Bill of Sale to seller for record_id={record_id}: {e}")
+
+    if sent:
+        message = (
+            f"Offer of ${offer_price} is Accepted by seller {name} (VIN# {vin}). "
+            f"The Seller Bill of Sale (attached) was sent to the seller, asking for a copy of their "
+            f"driver's license and the truck title. I will forward the documents once received."
+        )
+    else:
+        message = (
+            f"Offer of ${offer_price} is Accepted by seller {name} (VIN# {vin}). "
+            f"The Bill of Sale was NOT sent to the seller automatically: {failure}. "
+            f"Please reply to this email with the Bill of Sale attached (file name must include "
+            f"\"Seller Bill of Sale NEW\") and it will be forwarded to the seller."
+        )
+    try:
+        await send_alert_to_dale(
+            record_id=int(record_id),
+            alert_type="offer_accepted",
+            message=message,
+            attachments=[dict(bill_of_sale)] if bill_of_sale else None,
+        )
+        logging.info(f"[EMAIL-FLOW][OfferAccepted] 📨 Team alerted (Offer Accepted, sent={sent}) for record_id={record_id}")
+    except Exception as e:
+        logging.exception(f"[EMAIL-FLOW][OfferAccepted] ⚠️ Failed to send Offer Accepted alert for record_id={record_id}: {e}")
+
+
 @router.post("/quickbase")
 async def webhook(request: Request):
     try:
@@ -291,36 +368,13 @@ async def webhook(request: Request):
                 logging.info(f"[EMAIL-FLOW][Replace] ✅ Offer Made email dispatched for record_id={record_id}")
 
             elif new_status == 'Offer Accepted':
-                logging.info(f"[EMAIL-FLOW][Replace] 🤝 Status='Offer Accepted' → alerting Dale (no seller email until BOS received) for record_id={record_id}")
-                # ── No email sent to seller on manual status change ─────────────────────
-                # The post_acceptance_documents email is ONLY triggered when Dale sends
-                # the "Seller Bill of Sale NEW" attachment via /sendgrid/inbound (already
-                # handled there). Here we simply alert Dale to do exactly that.
-                try:
-                    from app.communication.conversation_repository import send_alert_to_dale
-                    seller_row_qa = await conn.fetchrow(
-                        f'SELECT * FROM "{DB_TABLE_NAME}" WHERE record_id = $1',
-                        int(record_id),
-                    )
-                    if seller_row_qa:
-                        seller_name_qa = " ".join(
-                            part for part in [seller_row_qa["first_name"], seller_row_qa["last_name"]]
-                            if part
-                        )
-                        offer_price_qa = seller_row_qa.get("offer_price", "N/A")
-                        vin_qa = seller_row_qa.get("vin", "N/A")
-                        alert_message_qa = f"Offer of ${offer_price_qa} is Accepted by seller {seller_name_qa} (VIN# {vin_qa}). I have requested the documents from the seller. I will forward those documents once received."
-                        logging.info(f"[EMAIL-FLOW][Replace] Sending 'Offer Accepted' Dale alert for record_id={record_id}: seller='{seller_name_qa}', offer=${offer_price_qa}, vin={vin_qa}")
-                        await send_alert_to_dale(
-                            record_id=int(record_id),
-                            alert_type="offer_accepted",
-                            message=alert_message_qa
-                        )
-                        logging.info(f"[EMAIL-FLOW][Replace] 📨 Dale alerted (Offer Accepted) for record_id={record_id}. Awaiting BOS attachment.")
-                    else:
-                        logging.warning(f"[EMAIL-FLOW][Replace] ⚠️ No DB row found for record_id={record_id} when sending Offer Accepted alert")
-                except Exception as e:
-                    logging.exception(f"[EMAIL-FLOW][Replace] ⚠️ Failed to send Offer Accepted alert to Dale for record_id={record_id}: {e}")
+                if old_status == 'Offer Accepted':
+                    # Phone/email/transportation edit on an accepted lead: the Bill of Sale email
+                    # already went out when the status changed. Don't send it again.
+                    logging.info(f"[EMAIL-FLOW][Replace] ⏭️  Already 'Offer Accepted' in DB for record_id={record_id}; not re-sending the Bill of Sale")
+                else:
+                    logging.info(f"[EMAIL-FLOW][Replace] 🤝 Status='Offer Accepted' → sending Bill of Sale + documents request to seller for record_id={record_id}")
+                    await handle_offer_accepted(conn, int(record_id))
 
             elif new_status == 'Offer Declined':
                 logging.info(f"[EMAIL-FLOW][Replace] ❌ Status='Offer Declined' → alerting Dale for record_id={record_id}")
@@ -507,7 +561,16 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
         truck_attachments = []
         document_attachments = []
 
+        # After the offer is accepted the seller is only asked for documents (signed Bill of Sale,
+        # driver's license, title). Phone photos of them are named like IMG_1234.jpg, which the
+        # filename heuristics below would treat as truck photos, so every attachment is a document.
+        status_row_docs = await conn.fetchrow(f"SELECT status FROM {DB_TABLE_NAME} WHERE record_id = $1", int(record_id))
+        offer_accepted = bool(status_row_docs) and (status_row_docs.get("status") or "").lower() == "offer accepted"
+
         for att in attachments:
+            if offer_accepted:
+                document_attachments.append(att)
+                continue
             filename = (att.get("filename") or "").lower()
             ctype = (att.get("content_type") or "").lower()
 
@@ -898,7 +961,7 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
                 f"This latest email included {len(document_attachments)} document file(s). "
                 f"Filenames: {doc_names}. "
                 f"Use this information to determine whether the seller has provided "
-                f"their driver's license, copy of title, and banking details.]\n"
+                f"their signed Bill of Sale, driver's license, and copy of title.]\n"
             )
             body = (body or "") + docs_note
             logging.info(
@@ -1113,39 +1176,22 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
                     await update_quickbase_status(int(record_id), suggested_status)
 
 
-                    # If accepted, trigger next workflow
-                    if suggested_status == "Offer Accepted":
-                        # Set communication_subject to offer_accepted confirmation
-                        # This email should say "Offer Accepted, we'll send the BOS soon"
-                        update_comm_subject = Queries.UPDATE_RECORD.format(
-                            table_name=DB_TABLE_NAME,
-                            set_clause="communication_subject",
-                            where_key="record_id"
-                        )
-                        await conn.fetchrow(update_comm_subject, "offer_accepted", int(record_id))
-                        
-                        update_comm_status = Queries.UPDATE_RECORD.format(
-                            table_name=DB_TABLE_NAME,
-                            set_clause="communication_status",
-                            where_key="record_id"
-                        )
-                        await conn.fetchrow(update_comm_status, 1, int(record_id))
-
-                        # NOTE: update_quickbase_status("Offer Accepted") above fires a QB Replace
-                        #       webhook which hits the 'Offer Accepted' Replace handler and sends
-                        #       the Dale alert from there. Do NOT send alert here to avoid duplicates.
+                    # NOTE: update_quickbase_status("Offer Accepted") above fires a QB Replace webhook.
+                    #       Its 'Offer Accepted' handler (handle_offer_accepted) sends the seller the
+                    #       Bill of Sale email and alerts the team. Nothing is set here: writing
+                    #       communication_subject now could race with that handler and replace the
+                    #       Bill of Sale email's subject key while it is being sent.
             # In sendgrid_inbound(), after document detection:
 
             if current_status == "Offer Accepted":
                 # Check if all required documents received
-                if len(document_attachments) >= 2:  # DL + Banking (pickup date is text)
-                    # Verify filenames indicate DL and Banking
+                if len(document_attachments) >= 2:  # DL + Title (the manager reviews them by hand)
+                    # Verify filenames indicate DL and Title. Banking / direct deposit is no longer requested.
                     has_dl = any("dl" in f.lower() or "license" in f.lower() or "licence" in f.lower()
                                  for f in document_filenames)
-                    has_banking = any("bank" in f.lower() or "ach" in f.lower() or "routing" in f.lower()
-                                      for f in document_filenames)
+                    has_title = any("title" in f.lower() for f in document_filenames)
 
-                    if has_dl and has_banking:
+                    if has_dl and has_title:
                         # Set docs_received flag
                         update_docs = Queries.UPDATE_RECORD.format(
                             table_name=DB_TABLE_NAME,
