@@ -69,16 +69,23 @@ attrs==25.4.0
 ############################################################
 # ML / MODELS (PYTORCH + CLIP)
 # These versions support BOTH Python 3.10 AND 3.11
+#
+# CPU-only PyTorch wheels. The default PyPI "torch" wheel drags in the whole
+# NVIDIA CUDA stack (cublas, cudnn, cusparse, nvshmem... several GB), which the
+# server has no GPU for and which made the Docker build run out of disk.
+# TruckViewClassifier already picks CPU when CUDA is unavailable, so the
+# behaviour is identical.
 ############################################################
-torch
-torchvision
-open_clip_torch
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1+cpu
+torchvision==0.29.1+cpu
+open_clip_torch==4.2.2
 numpy
 
 ############################################################
 # SCIENTIFIC / IMAGE / UTIL PACKAGES
 ############################################################
-opencv-python
+opencv-python-headless   # same cv2 API without the GUI/libGL dependencies
 scipy
 matplotlib
 contourpy
