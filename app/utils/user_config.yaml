@@ -20,3 +20,7 @@ hardcodings:
   phone_numbers:
     from: []
     to: []
+
+bill_of_sale:
+  # Buyer name printed on the Seller Bill of Sale sent after the seller accepts the offer
+  buyer_name: "UglyTruck.ai"

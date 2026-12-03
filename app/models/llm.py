@@ -157,13 +157,14 @@ DOCUMENTS RECEIVED:
 - The seller just sent {documents_count} document file(s) with their latest email
 - Document filenames: {doc_list}
 - REQUIRED DOCUMENTS: The seller must provide ALL THREE of the following:
-  1. Driver's License (DL) - look for filenames containing: dl, license, licence, driver, driving, id
-  2. Copy of Title - look for filenames containing: title, copy_of_title
-  3. Banking Details - look for filenames containing: bank, ach, routing, account, void, check, cheque, deposit, banking
+  1. Signed Bill of Sale - look for filenames containing: bill, sale, bos, signed
+  2. Driver's License (DL) - look for filenames containing: dl, license, licence, driver, driving, id
+  3. Copy of Title - look for filenames containing: title, copy_of_title
+- Banking details / direct deposit forms are NOT requested.
 
 CRITICAL STATUS RULES FOR DOCUMENTS:
 - If current status is already "Complete" or beyond, maintain current status
-- Analyze the document filenames carefully to determine if DL, Title, and Banking details are all present
+- Analyze the document filenames carefully to determine if the signed Bill of Sale, DL, and Title are all present
 """
     
     # If no attachments at all
@@ -227,9 +228,9 @@ CRITICAL RULES:
 - If truck photo(s) were just received and still NOT fulfilling ALL the truck views, SUGGEST "Need Pics" status.
 - If ALL truck photo(s) were just received and FULFILLING ALL the truck views, SUGGEST "Complete" status.
 - If truck photo(s) were just received and FULFILLING ALL the truck views, turn truck_view_pics_received_confirmation to 1.
-- If document(s) were received, analyze the filenames to determine if ALL THREE required documents (DL, Title, Banking) are present
+- If document(s) were received, analyze the filenames to determine if ALL THREE required documents (signed Bill of Sale, DL, Title) are present
 - If document(s) were received, turn docs_received_confirmation to 1.
-- To suggest "Complete": Current status must be "Need Pics" or "New Lead" AND all seven truck views are present. Documents (DL, Title, Banking) are NOT required for "Complete"; they belong to the stage after an offer is accepted.
+- To suggest "Complete": Current status must be "Need Pics" or "New Lead" AND all seven truck views are present. Documents (signed Bill of Sale, DL, Title) are NOT required for "Complete"; they belong to the stage after an offer is accepted.
 - If no attachments were received, you may suggest "Need Pics" if photos or documents are still needed
 - Choose only ONE status
 - If unsure, choose the EARLIEST valid status
