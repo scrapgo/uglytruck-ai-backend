@@ -5,18 +5,18 @@ and title → the team is alerted with the same file. The seller's reply is forw
 manual review. Quickbase status is not changed. Postgres, Quickbase and SendGrid are stubbed.
 Run from the backend directory: venv/bin/python -m unittest tests.test_offer_accepted -v
 """
-import re
 import unittest
 from datetime import date
 from email.message import EmailMessage
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pymupdf as fitz
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.routers.webhooks as wh
 import app.communication.conversation_repository as cr
-from app.utils.bill_of_sale import BLANK, bill_of_sale_lines, build_seller_bill_of_sale
+from app.utils.bill_of_sale import BLANK, MARKERS, bill_of_sale_values, build_seller_bill_of_sale
 from app.utils.mailchimp_utils import generate_personalized_emails
 
 from tests.test_inbound_reply import FakeConn, jpeg_bytes
@@ -36,51 +36,87 @@ def lead(**overrides):
     return row
 
 
-def pdf_text(pdf: bytes) -> str:
-    """Text drawn by the PDF's Tj operators (the stream is uncompressed)."""
-    stream = pdf.split(b"stream\n", 1)[1].split(b"\nendstream", 1)[0].decode("latin-1")
-    return "\n".join(m.replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
-                     for m in re.findall(r"\(((?:[^()\\]|\\.)*)\) Tj", stream))
+def pdf_pages(pdf: bytes):
+    """Text of each page of the generated PDF."""
+    return [page.get_text() for page in fitz.open(stream=pdf, filetype="pdf")]
 
 
 class BillOfSalePdf(unittest.TestCase):
-    def test_contains_the_lead_data(self):
-        att = build_seller_bill_of_sale(lead(), buyer_name="UglyTruck.ai", sale_date=date(2026, 12, 2))
+    """ScrapGo's 4-page Bill of Sale filled from the lead; Dale's details and signature come from the template."""
+
+    def test_fills_the_lead_data_into_the_template(self):
+        att = build_seller_bill_of_sale(lead(), sale_date=date(2026, 12, 3))
         self.assertEqual(att["filename"], f"Seller Bill of Sale - REF ID {RID}.pdf")
         self.assertEqual(att["content_type"], "application/pdf")
-        text = pdf_text(att["content"])
-        for expected in ("BILL OF SALE", "Nikhil Varma", "12 Main St, Austin, TX", "2019", "GMC", "C5500",
-                         "1GDJ5C1G9KF000001", "182,000", "$4,500.00", "UglyTruck.ai", "December 02, 2026", "AS IS"):
-            self.assertIn(expected, text)
+        p1, p2, p3, p4 = pdf_pages(att["content"])
+        self.assertIn("Bill of Sale (TX)", p1)
+        self.assertIn("WITNESSETH: Nikhil Varma", p1)
+        self.assertIn("$ 4,500", p1)
+        self.assertIn("executed on this 12/3/2026.", p1)
+        self.assertEqual(p1.count("12/3/2026"), 3)  # executed-on, seller date, buyer date
+        for expected in ("1GDJ5C1G9KF000001", "2019", "$4,500", "12 Main St, Austin, TX", "Nikhil Varma", "555-0100"):
+            self.assertIn(expected, p2)
+        self.assertEqual(p2.count("None"), 2)  # no alternate contact / phone
+        self.assertIn("Nikhil Varma", p3)
+        self.assertEqual(p3.count("12/3/2026"), 2)
+        self.assertIn("Direct Deposit Agreement", p4)
+        # Fixed buyer details stay
+        for page in (p1, p3):
+            self.assertIn("Dale Turken", page)
+            self.assertIn("Managing Member", page)
+        self.assertIn("ScrapGo LLC", p1)
 
-    def test_is_a_well_formed_pdf(self):
-        pdf = build_seller_bill_of_sale(lead())["content"]
-        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
-        self.assertTrue(pdf.rstrip().endswith(b"%%EOF"))
-        xref_at = int(pdf.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
-        self.assertTrue(pdf[xref_at:].startswith(b"xref"))
-        offsets = [int(l.split()[0]) for l in pdf[xref_at:].split(b"trailer")[0].splitlines()[3:]]
-        for n, off in enumerate(offsets, start=1):
-            self.assertTrue(pdf[off:].startswith(f"{n} 0 obj".encode()), n)
-        length = int(re.search(rb"/Length (\d+)", pdf).group(1))
-        stream = pdf.split(b"stream\n", 1)[1].split(b"\nendstream", 1)[0]
-        self.assertEqual(length, len(stream))
+    def test_no_sample_values_or_placeholders_are_left(self):
+        pages = pdf_pages(build_seller_bill_of_sale(lead())["content"])
+        for page in pages:
+            self.assertNotIn("{{", page)
+            for marker in ("Akash1", "12/1/2026", "2012", "2,000"):
+                self.assertNotIn(marker, page)
+
+    def test_signature_and_logo_images_are_kept(self):
+        from app.utils.bill_of_sale import TEMPLATE_PATH
+        doc = fitz.open(stream=build_seller_bill_of_sale(lead())["content"], filetype="pdf")
+        template = fitz.open(str(TEMPLATE_PATH))
+        self.assertEqual(len(doc), 4)
+        # Every image of the template (logo, bars, Dale's signature and initials) survives the fill.
+        self.assertEqual([len(p.get_images()) for p in doc], [len(p.get_images()) for p in template])
+        self.assertEqual(len(template[0].get_images()), 3)
 
     def test_missing_values_print_a_blank_line(self):
-        text = "\n".join(t for _, t in bill_of_sale_lines(lead(vin=None, mileage=None, offer_price=None, pick_up_address=None,
-                                                              location_city=None, state=None)))
-        self.assertIn(f"VIN: {BLANK}", text)
-        self.assertIn(f"Odometer (miles): {BLANK}", text)
-        self.assertIn(f"Amount: {BLANK}", text)
-        self.assertIn(f"Address: {BLANK}", text)
+        v = bill_of_sale_values(lead(vin=None, year=None, offer_price=None, pick_up_address=None, state=None,
+                                     first_name=None, last_name=None, seller_phone=None), sale_date=date(2026, 12, 3))
+        for key in ("vin", "year", "pickup_address", "state", "name", "pickup_contact", "pickup_phone", "total_price"):
+            self.assertEqual(v[key], BLANK, key)
+        self.assertEqual(v["price"], f"$ {BLANK}")
+        pages = pdf_pages(build_seller_bill_of_sale(lead(vin=None, offer_price=None))["content"])
+        self.assertIn(BLANK, pages[1])
+        self.assertNotIn("{{VIN}}", pages[1])
 
-    def test_address_falls_back_to_city_and_state(self):
-        text = "\n".join(t for _, t in bill_of_sale_lines(lead(pick_up_address=None)))
-        self.assertIn("Address: Austin, TX", text)
+    def test_pickup_contact_defaults_to_the_seller(self):
+        v = bill_of_sale_values(lead(pickup_contact=None, pickup_phone=None))
+        self.assertEqual(v["pickup_contact"], "Nikhil Varma")
+        self.assertEqual(v["pickup_phone"], "555-0100")
+        v = bill_of_sale_values(lead(pickup_contact="Site Manager", pickup_phone="555-0200", alternative_contact="Bob", alternative_phone="555-0300"))
+        self.assertEqual((v["pickup_contact"], v["pickup_phone"]), ("Site Manager", "555-0200"))
+        self.assertEqual((v["alternate_contact"], v["alternate_phone"]), ("Bob", "555-0300"))
 
-    def test_odd_characters_do_not_break_the_pdf(self):
-        pdf = build_seller_bill_of_sale(lead(first_name="Jo (JJ)", last_name="O'Brien \\ Ñ 李"))["content"]
-        self.assertIn("Jo (JJ) O'Brien \\ Ñ ?", pdf_text(pdf))
+    def test_price_formats(self):
+        self.assertEqual(bill_of_sale_values(lead(offer_price=4500.0))["total_price"], "4,500")
+        self.assertEqual(bill_of_sale_values(lead(offer_price=4500.5))["total_price"], "4,500.50")
+        self.assertEqual(bill_of_sale_values(lead(offer_price="abc"))["total_price"], BLANK)
+
+    def test_long_values_and_odd_characters_do_not_break_the_pdf(self):
+        row = lead(first_name="Jo (JJ)", last_name="O'Brien \\ Ñ 李", pick_up_address="1234 Very Long Industrial Parkway Suite 500, San Antonio, TX 78201")
+        p1, p2, _, _ = pdf_pages(build_seller_bill_of_sale(row)["content"])
+        self.assertIn("Jo (JJ) O'Brien \\ Ñ ?", p1)
+        self.assertIn("San Antonio, TX 78201", p2)
+
+    def test_template_markers_are_still_present(self):
+        # If the client supplies a new template, these are the values the code looks for.
+        from app.utils.bill_of_sale import TEMPLATE_PATH
+        text = "".join(page.get_text() for page in fitz.open(str(TEMPLATE_PATH)))
+        for marker in MARKERS.values():
+            self.assertIn(marker, text, marker)
 
 
 class DocumentsEmailTemplate(unittest.TestCase):
@@ -144,7 +180,7 @@ class OfferAcceptedWebhook(unittest.TestCase):
         self.assertTrue(kwargs["set_missing_truck_none"])
         [att] = kwargs["attachments"]
         self.assertEqual(att["filename"], f"Seller Bill of Sale - REF ID {RID}.pdf")
-        self.assertIn("1GDJ5C1G9KF000001", pdf_text(att["content"]))
+        self.assertIn("1GDJ5C1G9KF000001", pdf_pages(att["content"])[1])
 
         self.alert.assert_awaited_once()
         alert = self.alert.await_args.kwargs

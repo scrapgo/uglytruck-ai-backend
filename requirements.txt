@@ -105,3 +105,4 @@ psutil
 polars   # drop polars-runtime-32 → not needed
 Naked
 shellescape
+pymupdf==1.28.2

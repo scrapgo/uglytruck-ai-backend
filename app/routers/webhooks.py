@@ -100,7 +100,7 @@ async def get_connection(database=None):
 async def handle_offer_accepted(conn, record_id: int):
     """
     Seller accepted the offer (status changed to 'Offer Accepted' in Quickbase).
-    1. Build the Seller Bill of Sale from the lead's Quickbase data.
+    1. Fill ScrapGo's Seller Bill of Sale (signed by Dale) from the lead's Quickbase data.
     2. Diane emails the seller ONE email: the Bill of Sale attached, asking for a copy of the
        driver's license and the title (post_acceptance_documents template).
     3. The team gets the 'Offer Accepted' alert with the same Bill of Sale attached.
@@ -127,8 +127,7 @@ async def handle_offer_accepted(conn, record_id: int):
         failure = "the lead has no seller email"
     else:
         try:
-            buyer_name = (user_config.get("bill_of_sale") or {}).get("buyer_name") or "UglyTruck.ai"
-            bill_of_sale = build_seller_bill_of_sale(row, buyer_name=buyer_name)
+            bill_of_sale = build_seller_bill_of_sale(row)
             await conn.fetchrow(
                 Queries.UPDATE_RECORD.format(table_name=DB_TABLE_NAME, set_clause="communication_subject", where_key="record_id"),
                 "post_acceptance_documents", int(record_id),

@@ -1,170 +1,245 @@
 """
-Seller Bill of Sale, generated from the lead's Quickbase data (our DB mirror of it) when the seller
+Seller Bill of Sale, filled from the lead's Quickbase data (our DB mirror of it) when the seller
 accepts the offer. It is attached to the documents request email Diane sends the seller.
 
-The PDF is written by hand (text and lines only) so no PDF library is needed in the image.
-Blank values print as a line the seller can fill in by hand.
+The document is ScrapGo's own 4-page Bill of Sale (templates/bill_of_sale/seller_bill_of_sale_blank.pdf):
+page 1 agreement, page 2 Exhibit A (truck, price, pickup details), page 3 signatures, page 4 Direct
+Deposit Agreement (left blank for the seller). The template already carries ScrapGo LLC, Dale Turken
+(Managing Member), his signature and the logo. The template is the client's filled example, so the
+sample values in it are the markers this code replaces (see MARKERS). Missing lead values print as a
+blank line the seller can fill in by hand.
 """
 from datetime import date
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-BLANK = "______________________________"
-DEFAULT_BUYER_NAME = "UglyTruck.ai"
+import pymupdf as fitz
 
-PAGE_WIDTH, PAGE_HEIGHT = 612, 792  # US Letter, points
-LEFT, RIGHT = 60, 552
+TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "bill_of_sale" / "seller_bill_of_sale_blank.pdf"
 
+BLANK = "______________"
+FONT, FONT_BOLD = "tiro", "tibo"  # Times-Roman / Times-Bold: closest built-in fonts to the template's Cambria
+MIN_FONT_SIZE = 6.0
+
+# Sample values in the template that stand for the seller's data. If the client supplies a new
+# template these must be checked; a marker that is not found raises so the tests catch it.
+MARKERS = {
+    "state": "{{State}}",
+    "name": "Akash1 Muneshwar",
+    "price": "$ 2,000",
+    "date": "12/1/2026",
+    "vin": "{{VIN}}",
+    "year": "2012",
+    "row_price": "$2,000",
+    "total_price": "2,000",
+    "pickup_address": "{{PickupAddress}}",
+    "pickup_contact": "{{ContactName}}",
+    "pickup_phone": "{{ContactNumber}}",
+    "alternate": "None",
+}
+
+
+# --- values -------------------------------------------------------------------------------------
 
 def _text(value) -> str:
-    if value is None:
-        return ""
-    return str(value).strip()
+    return "" if value is None else str(value).strip()
 
 
 def _or_blank(value) -> str:
     return _text(value) or BLANK
 
 
-def _price(value) -> str:
+def _price_digits(value) -> str:
+    """4500.0 -> '4,500'; 4500.5 -> '4,500.50'; missing -> blank line."""
     try:
-        return f"${float(value):,.2f}"
+        amount = float(value)
     except (TypeError, ValueError):
         return BLANK
-
-
-def _mileage(value) -> str:
-    try:
-        return f"{int(float(value)):,}"
-    except (TypeError, ValueError):
-        return BLANK
+    return f"{amount:,.0f}" if amount == int(amount) else f"{amount:,.2f}"
 
 
 def seller_name(row: Dict) -> str:
     return " ".join(p for p in (_text(row.get("first_name")), _text(row.get("last_name"))) if p)
 
 
-def seller_address(row: Dict) -> str:
-    pickup = _text(row.get("pick_up_address"))
-    if pickup:
-        return pickup
-    return ", ".join(p for p in (_text(row.get("location_city")), _text(row.get("state"))) if p)
-
-
 def bill_of_sale_filename(record_id) -> str:
     return f"Seller Bill of Sale - REF ID {record_id}.pdf"
 
 
-def bill_of_sale_lines(row: Dict, buyer_name: str = DEFAULT_BUYER_NAME, sale_date: Optional[date] = None) -> List[Tuple[str, str]]:
-    """The document as (style, text) lines. Styles: title, heading, text, small, gap, rule."""
+def bill_of_sale_values(row: Dict, sale_date: Optional[date] = None) -> Dict[str, str]:
+    """What goes into the template, keyed like MARKERS."""
     sale_date = sale_date or date.today()
-    lines = [
-        ("title", "BILL OF SALE - MOTOR VEHICLE"),
-        ("small", f"REF ID: {_text(row.get('record_id'))}        Date: {sale_date.strftime('%B %d, %Y')}"),
-        ("rule", ""),
-        ("heading", "SELLER"),
-        ("text", f"Name: {_or_blank(seller_name(row))}"),
-        ("text", f"Address: {_or_blank(seller_address(row))}"),
-        ("text", f"Phone: {_or_blank(row.get('seller_phone'))}"),
-        ("text", f"Email: {_or_blank(row.get('seller_email'))}"),
-        ("gap", ""),
-        ("heading", "BUYER"),
-        ("text", f"Name: {buyer_name}"),
-        ("gap", ""),
-        ("heading", "VEHICLE"),
-        ("text", f"Year: {_or_blank(row.get('year'))}"),
-        ("text", f"Make: {_or_blank(row.get('make'))}"),
-        ("text", f"Model: {_or_blank(row.get('model'))}"),
-        ("text", f"VIN: {_or_blank(row.get('vin'))}"),
-        ("text", f"Odometer (miles): {_mileage(row.get('mileage'))}"),
-        ("gap", ""),
-        ("heading", "SALE PRICE"),
-        ("text", f"Amount: {_price(row.get('offer_price'))}"),
-        ("gap", ""),
-        ("heading", "TERMS"),
-    ]
-    terms = (
-        "The Seller sells and transfers the vehicle described above to the Buyer for the sale price shown. "
-        "The Seller states that they are the legal owner of the vehicle, that it is free of all liens and "
-        "claims, and that the odometer reading is correct to the best of their knowledge. "
-        "The vehicle is sold AS IS, with no warranties of any kind."
-    )
-    lines += [("text", part) for part in _wrap(terms, 92)]
-    lines += [
-        ("gap", ""),
-        ("heading", "SIGNATURES"),
-        ("text", f"Seller signature: {BLANK}     Date: ______________"),
-        ("text", f"Seller printed name: {_or_blank(seller_name(row))}"),
-        ("gap", ""),
-        ("text", f"Buyer signature: {BLANK}      Date: ______________"),
-        ("text", f"Buyer printed name: {buyer_name}"),
-    ]
-    return lines
+    name = _or_blank(seller_name(row))
+    price = _price_digits(row.get("offer_price"))
+    year = _text(row.get("year"))
+    return {
+        "state": _or_blank(row.get("state")),
+        "name": name,
+        "price": f"$ {price}",
+        "date": f"{sale_date.month}/{sale_date.day}/{sale_date.year}",
+        "vin": _or_blank(row.get("vin")),
+        "year": year if year and year != "0" else BLANK,
+        "row_price": f"${price}",
+        "total_price": price,
+        "pickup_address": _or_blank(row.get("pick_up_address")),
+        # The seller is the pickup contact unless the lead names someone else.
+        "pickup_contact": _or_blank(_text(row.get("pickup_contact")) or seller_name(row)),
+        "pickup_phone": _or_blank(_text(row.get("pickup_phone")) or _text(row.get("seller_phone"))),
+        "alternate_contact": _text(row.get("alternative_contact")) or _text(row.get("alternate_contact_pipeline")) or "None",
+        "alternate_phone": _text(row.get("alternative_phone")) or _text(row.get("alternate_phone_pipeline")) or "None",
+    }
 
 
-def _wrap(text: str, width: int) -> List[str]:
-    out, line = [], ""
-    for word in text.split():
-        if line and len(line) + 1 + len(word) > width:
-            out.append(line)
-            line = word
-        else:
-            line = f"{line} {word}" if line else word
-    if line:
-        out.append(line)
+# --- PDF editing --------------------------------------------------------------------------------
+
+def _safe(text: str) -> str:
+    # The built-in fonts cover WinAnsi (cp1252); anything else becomes "?" instead of breaking the PDF.
+    return text.encode("cp1252", "replace").decode("cp1252")
+
+
+def _rgb(color: int) -> Tuple[float, float, float]:
+    return ((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255
+
+
+def _spans(page) -> List[Dict]:
+    out = []
+    for block in page.get_text("dict")["blocks"]:
+        if block["type"] != 0:
+            continue
+        for line in block["lines"]:
+            text = "".join(s["text"] for s in line["spans"])
+            for span in line["spans"]:
+                out.append({
+                    "text": span["text"].strip(), "bbox": fitz.Rect(span["bbox"]), "origin": fitz.Point(span["origin"]),
+                    "size": span["size"], "color": _rgb(span["color"]), "line_text": text.strip(),
+                    "line_bbox": fitz.Rect(line["bbox"]),
+                })
+    out.sort(key=lambda s: (round(s["bbox"].y0), s["bbox"].x0))
     return out
 
 
-def _pdf_string(text: str) -> str:
-    # Standard fonts use WinAnsi; anything outside Latin-1 becomes "?" rather than breaking the PDF.
-    safe = text.encode("latin-1", "replace").decode("latin-1")
-    return "(" + safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
+def _find(spans: List[Dict], text: str, count: int = 1) -> List[Dict]:
+    found = [s for s in spans if s["text"] == text]
+    if len(found) != count:
+        raise ValueError(f"Bill of Sale template: expected {count} x {text!r}, found {len(found)}")
+    return found
 
 
-def _content_stream(lines: List[Tuple[str, str]]) -> str:
-    ops, y = [], PAGE_HEIGHT - 72
-    styles = {"title": ("F2", 16, 26), "heading": ("F2", 11, 18), "text": ("F1", 10, 15), "small": ("F1", 9, 14)}
-    for style, text in lines:
-        if style == "gap":
-            y -= 8
-            continue
-        if style == "rule":
-            ops.append(f"0.5 w {LEFT} {y + 4} m {RIGHT} {y + 4} l S")
-            y -= 14
-            continue
-        font, size, step = styles[style]
-        ops.append(f"BT /{font} {size} Tf {LEFT} {y} Td {_pdf_string(text)} Tj ET")
-        y -= step
-    return "\n".join(ops)
+def _find_line(spans: List[Dict], prefix: str) -> Dict:
+    found = [s for s in spans if s["line_text"].startswith(prefix)]
+    if not found:
+        raise ValueError(f"Bill of Sale template: no line starting {prefix!r}")
+    return found[0]
 
 
-def render_pdf(lines: List[Tuple[str, str]]) -> bytes:
-    stream = _content_stream(lines).encode("latin-1")
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_WIDTH} {PAGE_HEIGHT}] "
-         f"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>").encode(),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
-        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
-    ]
-    out = bytearray(b"%PDF-1.4\n")
-    offsets = []
-    for number, body in enumerate(objects, start=1):
-        offsets.append(len(out))
-        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
-    xref = len(out)
-    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
-    for offset in offsets:
-        out += f"{offset:010d} 00000 n \n".encode()
-    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-    return bytes(out)
+Segment = Tuple[str, str, bool]  # text, font, underline
 
 
-def build_seller_bill_of_sale(row: Dict, buyer_name: str = DEFAULT_BUYER_NAME, sale_date: Optional[date] = None) -> Dict:
+def _fit_size(segments: List[Segment], size: float, max_width: float) -> float:
+    while size > MIN_FONT_SIZE:
+        width = sum(fitz.get_text_length(t, fontname=f, fontsize=size) for t, f, _ in segments)
+        if width <= max_width:
+            break
+        size -= 0.5
+    return size
+
+
+def _write(page, origin: fitz.Point, segments: List[Segment], size: float, color, max_width: float, center_on: float = None):
+    segments = [(_safe(t), f, u) for t, f, u in segments]
+    size = _fit_size(segments, size, max_width)
+    x, y = origin.x, origin.y
+    if center_on is not None:
+        x = center_on - sum(fitz.get_text_length(t, fontname=f, fontsize=size) for t, f, _ in segments) / 2
+    for text, font, underline in segments:
+        page.insert_text((x, y), text, fontsize=size, fontname=font, color=color)
+        width = fitz.get_text_length(text, fontname=font, fontsize=size)
+        if underline:
+            page.draw_line((x, y + 1.5), (x + width, y + 1.5), color=color, width=0.6)
+        x += width
+
+
+class _PageEdits:
+    """Collect replacements for one page, then white out the old text and write the new."""
+
+    def __init__(self, page):
+        self.page = page
+        self.spans = _spans(page)
+        self.rects: List[fitz.Rect] = []
+        self.writes: List[Tuple] = []
+
+    def replace_span(self, text: str, new_text: str, max_width: float, count: int = 1, values: List[str] = None):
+        for i, span in enumerate(_find(self.spans, text, count)):
+            self.rects.append(span["bbox"])
+            value = values[i] if values else new_text
+            self.writes.append((span["origin"], [(value, FONT, False)], span["size"], span["color"], max_width, None))
+
+    def replace_line(self, prefix: str, segments: List[Segment], max_width: float, center_on: float = None, x: float = None):
+        span = _find_line(self.spans, prefix)
+        # Take the template's own underline strokes (under the old name, price, date) with the text.
+        self.rects.append(span["line_bbox"] + (0, 0, 0, 2.5))
+        origin = fitz.Point(x if x is not None else span["origin"].x, span["origin"].y)
+        self.writes.append((origin, segments, span["size"], span["color"], max_width, center_on))
+
+    def apply(self):
+        for rect in self.rects:
+            self.page.add_redact_annot(rect + (0.3, 0, -0.3, 0))
+        # Keep images (logo, signature) and any line art that is not fully inside a replaced area
+        # (signature lines, table borders).
+        self.page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
+        for origin, segments, size, color, max_width, center_on in self.writes:
+            _write(self.page, origin, segments, size, color, max_width, center_on)
+
+
+def render_bill_of_sale(values: Dict[str, str], template_path: Path = TEMPLATE_PATH) -> bytes:
+    doc = fitz.open(str(template_path))
+    m = MARKERS
+    page_right = doc[0].rect.width - 36  # 0.5" margin like the template
+
+    # Page 1: agreement
+    p1 = _PageEdits(doc[0])
+    p1.replace_line("Bill of Sale (", [(f"Bill of Sale ({values['state']})", FONT, False)],
+                    max_width=page_right - 36, center_on=doc[0].rect.width / 2)
+    p1.replace_line("WITNESSETH", [
+        ("WITNESSETH: ", FONT, False), (values["name"], FONT, True),
+        (' ("Seller"), for and in consideration of the USD $ sum of ', FONT, False),
+        (values["price"], FONT_BOLD, True), (" (as detailed in", FONT, False),
+    ], max_width=page_right - 75.9, x=75.9)
+    p1.replace_line("IN WITNESS WHEREOF, Seller and Buyer", [
+        ("IN WITNESS WHEREOF, Seller and Buyer have caused this Bill of Sale to be executed on this ", FONT, False),
+        (values["date"], FONT, True), (".", FONT, False),
+    ], max_width=page_right - 58.5)
+    p1.replace_span(m["name"], values["name"], max_width=150)
+    p1.replace_span(m["date"], values["date"], max_width=100, count=2)
+    p1.apply()
+
+    # Page 2: Exhibit A
+    p2 = _PageEdits(doc[1])
+    p2.replace_span(m["vin"], values["vin"], max_width=138)
+    p2.replace_span(m["year"], values["year"], max_width=150)
+    p2.replace_span(m["row_price"], values["row_price"], max_width=105)
+    p2.replace_span(m["pickup_address"], values["pickup_address"], max_width=150)
+    p2.replace_span(m["pickup_contact"], values["pickup_contact"], max_width=150)
+    p2.replace_span(m["pickup_phone"], values["pickup_phone"], max_width=150)
+    p2.replace_span(m["alternate"], "", max_width=150, count=2, values=[values["alternate_contact"], values["alternate_phone"]])
+    p2.replace_span(m["total_price"], values["total_price"], max_width=100)
+    p2.apply()
+
+    # Page 3: signatures
+    p3 = _PageEdits(doc[2])
+    p3.replace_span(m["name"], values["name"], max_width=150)
+    p3.replace_span(m["date"], values["date"], max_width=100, count=2)
+    p3.apply()
+
+    # Page 4 (Direct Deposit Agreement) stays blank for the seller to fill in.
+    out = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    return out
+
+
+def build_seller_bill_of_sale(row: Dict, sale_date: Optional[date] = None) -> Dict:
     """Attachment dict in the shape send_sendgrid_email expects."""
     return {
         "filename": bill_of_sale_filename(row.get("record_id")),
-        "content": render_pdf(bill_of_sale_lines(row, buyer_name, sale_date)),
+        "content": render_bill_of_sale(bill_of_sale_values(row, sale_date)),
         "content_type": "application/pdf",
     }
