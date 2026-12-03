@@ -144,8 +144,48 @@ def _fit_size(segments: List[Segment], size: float, max_width: float) -> float:
     return size
 
 
-def _write(page, origin: fitz.Point, segments: List[Segment], size: float, color, max_width: float, center_on: float = None):
+def _wrap_lines(text: str, font: str, size: float, max_width: float) -> List[str]:
+    lines, line = [], ""
+    for word in text.split():
+        candidate = f"{line} {word}" if line else word
+        if line and fitz.get_text_length(candidate, fontname=font, fontsize=size) > max_width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    return lines + [line] if line else lines
+
+
+def _write(page, origin: fitz.Point, segments: List[Segment], size: float, color, max_width: float, center_on: float = None,
+           cell: Tuple[float, float] = None):
+    """
+    Write the segments on one line at origin (baseline), shrinking the font until they fit max_width.
+    cell=(top, height): a table cell; a single value that does not fit on one line at the original
+    size is wrapped onto up to two lines inside the cell instead of being shrunk to tiny text.
+    """
     segments = [(_safe(t), f, u) for t, f, u in segments]
+    if cell and len(segments) == 1:
+        text, font, _ = segments[0]
+        if fitz.get_text_length(text, fontname=font, fontsize=size) > max_width:
+            top, height = cell
+            wrap_size = min(size, 8.5)
+            while wrap_size > MIN_FONT_SIZE:
+                lines = _wrap_lines(text, font, wrap_size, max_width)
+                line_height = wrap_size * 1.08
+                if len(lines) <= 2 and 1.5 + len(lines) * line_height + 1.5 <= height:
+                    break
+                wrap_size -= 0.5
+            if len(lines) > 2:
+                # Longer than two lines even at the smallest size: keep two lines and mark the cut.
+                lines = lines[:2]
+                while lines[1] and fitz.get_text_length(lines[1] + "...", fontname=font, fontsize=wrap_size) > max_width:
+                    lines[1] = lines[1][:-1].rstrip()
+                lines[1] += "..."
+            y = top + 1.5 + wrap_size * 0.78
+            for line in lines:
+                page.insert_text((origin.x, y), line, fontsize=wrap_size, fontname=font, color=color)
+                y += line_height
+            return
     size = _fit_size(segments, size, max_width)
     x, y = origin.x, origin.y
     if center_on is not None:
@@ -167,18 +207,21 @@ class _PageEdits:
         self.rects: List[fitz.Rect] = []
         self.writes: List[Tuple] = []
 
-    def replace_span(self, text: str, new_text: str, max_width: float, count: int = 1, values: List[str] = None):
+    def replace_span(self, text: str, new_text: str, max_width: float, count: int = 1, values: List[str] = None,
+                     cell_height: float = None):
         for i, span in enumerate(_find(self.spans, text, count)):
             self.rects.append(span["bbox"])
             value = values[i] if values else new_text
-            self.writes.append((span["origin"], [(value, FONT, False)], span["size"], span["color"], max_width, None))
+            # Exhibit A cells: the text sits 4pt below the cell's top border.
+            cell = (span["bbox"].y0 - 4.0, cell_height) if cell_height else None
+            self.writes.append((span["origin"], [(value, FONT, False)], span["size"], span["color"], max_width, None, cell))
 
     def replace_line(self, prefix: str, segments: List[Segment], max_width: float, center_on: float = None, x: float = None):
         span = _find_line(self.spans, prefix)
         # Take the template's own underline strokes (under the old name, price, date) with the text.
         self.rects.append(span["line_bbox"] + (0, 0, 0, 2.5))
         origin = fitz.Point(x if x is not None else span["origin"].x, span["origin"].y)
-        self.writes.append((origin, segments, span["size"], span["color"], max_width, center_on))
+        self.writes.append((origin, segments, span["size"], span["color"], max_width, center_on, None))
 
     def apply(self):
         for rect in self.rects:
@@ -186,8 +229,8 @@ class _PageEdits:
         # Keep images (logo, signature) and any line art that is not fully inside a replaced area
         # (signature lines, table borders).
         self.page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
-        for origin, segments, size, color, max_width, center_on in self.writes:
-            _write(self.page, origin, segments, size, color, max_width, center_on)
+        for origin, segments, size, color, max_width, center_on, cell in self.writes:
+            _write(self.page, origin, segments, size, color, max_width, center_on, cell)
 
 
 def render_bill_of_sale(values: Dict[str, str], template_path: Path = TEMPLATE_PATH) -> bytes:
@@ -217,10 +260,11 @@ def render_bill_of_sale(values: Dict[str, str], template_path: Path = TEMPLATE_P
     p2.replace_span(m["vin"], values["vin"], max_width=138)
     p2.replace_span(m["year"], values["year"], max_width=150)
     p2.replace_span(m["row_price"], values["row_price"], max_width=105)
-    p2.replace_span(m["pickup_address"], values["pickup_address"], max_width=150)
-    p2.replace_span(m["pickup_contact"], values["pickup_contact"], max_width=150)
-    p2.replace_span(m["pickup_phone"], values["pickup_phone"], max_width=150)
-    p2.replace_span(m["alternate"], "", max_width=150, count=2, values=[values["alternate_contact"], values["alternate_phone"]])
+    ROW = 20.8  # Exhibit A row height
+    p2.replace_span(m["pickup_address"], values["pickup_address"], max_width=150, cell_height=ROW)
+    p2.replace_span(m["pickup_contact"], values["pickup_contact"], max_width=150, cell_height=ROW)
+    p2.replace_span(m["pickup_phone"], values["pickup_phone"], max_width=150, cell_height=ROW)
+    p2.replace_span(m["alternate"], "", max_width=150, count=2, values=[values["alternate_contact"], values["alternate_phone"]], cell_height=ROW)
     p2.replace_span(m["total_price"], values["total_price"], max_width=100)
     p2.apply()
 

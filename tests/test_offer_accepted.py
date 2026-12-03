@@ -111,6 +111,22 @@ class BillOfSalePdf(unittest.TestCase):
         self.assertIn("Jo (JJ) O'Brien \\ Ñ ?", p1)
         self.assertIn("San Antonio, TX 78201", p2)
 
+    def test_exhibit_a_values_stay_inside_their_cells(self):
+        huge = "Building 7 Gate 3 Loading Dock North, 99999 Extremely Long Industrial Logistics Parkway Southwest, Unit 1200, Some Very Long City Name, California 90001-1234"
+        for address in ("4521 W Industrial Blvd, Hyderabad, Colorado 80014", huge):
+            row = lead(pick_up_address=address, pickup_contact="Yard Manager Jonathan Appleseed Esquire III")
+            page = fitz.open(stream=build_seller_bill_of_sale(row)["content"], filetype="pdf")[1]
+            # Exhibit A value column runs x=185..342 (the Purchase Price column starts at 342).
+            cell_spans = [s for b in page.get_text("dict")["blocks"] if b["type"] == 0 for l in b["lines"] for s in l["spans"]
+                          if 180 <= s["bbox"][0] < 342 and 390 <= s["bbox"][1] <= 495]
+            self.assertTrue(cell_spans)
+            for s in cell_spans:
+                self.assertLessEqual(s["bbox"][2], 342, s["text"])
+            text = page.get_text()
+            self.assertIn("Industrial", text)
+            if address is huge:
+                self.assertIn("...", text)
+
     def test_template_markers_are_still_present(self):
         # If the client supplies a new template, these are the values the code looks for.
         from app.utils.bill_of_sale import TEMPLATE_PATH
