@@ -57,6 +57,11 @@ from app.communication.sendgrid import SendGridService
 
 from app.database.queries import Queries
 from app.validators.image_validation import PHOTO_FIELD_MAP
+from app.utils.document_followups import (
+    mark_documents_requested,
+    record_seller_documents_reply,
+    run_document_followups,
+)
 
 load_dotenv()
 DB_TABLE_NAME = os.environ.get("DB_TABLE_NAME")
@@ -144,6 +149,8 @@ async def handle_offer_accepted(conn, record_id: int):
             )
             sent = True
             logging.info(f"[EMAIL-FLOW][OfferAccepted] 📨 Bill of Sale + documents request sent to seller for record_id={record_id}")
+            # Starts the document follow-ups: reminder after 48 h, again after 96 h, team after 144 h.
+            await mark_documents_requested(conn, int(record_id))
         except Exception as e:
             failure = f"the automatic email failed ({e})"
             logging.exception(f"[EMAIL-FLOW][OfferAccepted] ❌ Could not send Bill of Sale to seller for record_id={record_id}: {e}")
@@ -171,6 +178,16 @@ async def handle_offer_accepted(conn, record_id: int):
         logging.info(f"[EMAIL-FLOW][OfferAccepted] 📨 Team alerted (Offer Accepted, sent={sent}) for record_id={record_id}")
     except Exception as e:
         logging.exception(f"[EMAIL-FLOW][OfferAccepted] ⚠️ Failed to send Offer Accepted alert for record_id={record_id}: {e}")
+
+
+@router.post("/document-followups/run")
+async def document_followups_run():
+    """
+    Run one pass of the document follow-ups now (the hourly job does the same). Only sends what is
+    due, so it is safe to call repeatedly. Returns what was sent.
+    """
+    results = await run_document_followups()
+    return {"status": "ok", "sent": results}
 
 
 @router.post("/quickbase")
@@ -551,7 +568,9 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
                 set_missing_truck_none=True,
                 attachments=bos_attachments
             )
-            
+            # The team sent the Bill of Sale by hand: (re)start the document follow-up clock.
+            await mark_documents_requested(conn, int(record_id))
+
             await conn.close()
             return {"status": "success", "reason": f"BOS + {len(bos_attachments)} attachment(s) forwarded to seller"}
 
@@ -615,6 +634,19 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
                 where_key="record_id"
             )
             await conn.fetchrow(update_docs_received_status, 1, record_id)
+
+        # Document follow-ups (after 'Offer Accepted'): note which of the three documents arrived,
+        # restart the 48 h reminder clock, and read a promised date ("I'll send it next week").
+        documents_update = None
+        if offer_accepted and not is_from_dale:
+            try:
+                reply_text = strip_quoted_text(normalize_body(text_body, None)) if text_body else ""
+                documents_update = await record_seller_documents_reply(
+                    conn, int(record_id), document_attachments, reply_text
+                )
+                logging.info(f"[SENDGRID TASK] 📄 Documents for record_id={record_id}: {documents_update}")
+            except Exception as e:
+                logging.exception(f"[SENDGRID TASK] ⚠️ Document tracking failed for record_id={record_id}: {e}")
         # 2) Which views did our reminder ask for, and which of the replied photos answer it?
         #    Only photos matching a requested view are uploaded; each one REPLACES the old photo
         #    for that view. Other attached photos are left alone.
@@ -1183,21 +1215,9 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
             # In sendgrid_inbound(), after document detection:
 
             if current_status == "Offer Accepted":
-                # Check if all required documents received
-                if len(document_attachments) >= 2:  # DL + Title (the manager reviews them by hand)
-                    # Verify filenames indicate DL and Title. Banking / direct deposit is no longer requested.
-                    has_dl = any("dl" in f.lower() or "license" in f.lower() or "licence" in f.lower()
-                                 for f in document_filenames)
-                    has_title = any("title" in f.lower() for f in document_filenames)
-
-                    if has_dl and has_title:
-                        # Set docs_received flag
-                        update_docs = Queries.UPDATE_RECORD.format(
-                            table_name=DB_TABLE_NAME,
-                            set_clause="docs_received",
-                            where_key="record_id"
-                        )
-                        await conn.fetchrow(update_docs, 1, int(record_id))
+                # Which documents arrived (signed Bill of Sale, DL, title), docs_received and the
+                # reminder clock were already handled by record_seller_documents_reply() above.
+                pass
 
             if suggested_status == "Offer Declined":
                 await update_quickbase_status(int(record_id), suggested_status)

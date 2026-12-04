@@ -247,6 +247,9 @@ async def send_alert_to_dale(
         </body>
         </html>
         """
+    elif alert_type == "documents_overdue":
+        # document_followups.team_followup_html() already built the whole email.
+        html_content = message
     else:
         # For other alert types, use simple format
         colour = "red"

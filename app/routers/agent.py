@@ -13,6 +13,7 @@ from app.communication.base import TruckEmailData, SMSRequest
 from app.utils.mailchimp_utils import dynamic_html_template, generate_personalized_emails
 from app.communication.conversation_repository import store_conversation_message, send_alert_to_dale
 from app.validators.image_validation import validate_images
+from app.utils.document_followups import DOCUMENT_EMAIL_SUBJECTS
 
 router = APIRouter()
 from dotenv import load_dotenv
@@ -331,7 +332,8 @@ async def webhook_call_agent(
     set_missing_truck_none: bool = False, 
     set_received_documents: bool=False,
     missing_views: list = None,
-    attachments: list = None
+    attachments: list = None,
+    extra_template_fields: dict = None,
 ):
     """
     communication_status
@@ -345,6 +347,8 @@ async def webhook_call_agent(
         set_missing_truck_none: If True, use empty list for missing_views
         set_received_documents: Flag for document handling
         missing_views: List of missing truck views (from webhook_data_validator)
+        extra_template_fields: Extra values for the Jinja template (e.g. MISSING_DOCUMENTS for the
+            document reminders), merged into the email payload.
     """
     logging.info(
         f"[EMAIL-FLOW][Agent] ▶ Starting webhook_call_agent for record_id={record_id} | "
@@ -513,11 +517,12 @@ async def webhook_call_agent(
             
             elif rec.get("status") == "Offer Accepted":
                 comm_subject_oa = (rec.get("communication_subject") or "")
-                if comm_subject_oa == "post_acceptance_documents":
+                if comm_subject_oa in DOCUMENT_EMAIL_SUBJECTS:
                     # ✅ Bill of Sale email: generated automatically on 'Offer Accepted'
                     # (webhooks.handle_offer_accepted) or attached by hand by the team
-                    # ("Seller Bill of Sale NEW", handle_inbound_email_task). Both set
-                    # communication_subject and communication_status=1 first. Let it through.
+                    # ("Seller Bill of Sale NEW", handle_inbound_email_task), and the 48 h document
+                    # reminders (document_followups.send_document_reminder). All set
+                    # communication_subject and communication_status=1 first. Let them through.
                     print(f"✅ 'Offer Accepted' + 'post_acceptance_documents' for record_id={record_id}: BOS pipeline active, allowing document request email.")
                     rec['communication_status'] = 1
                 else:
@@ -626,6 +631,8 @@ async def webhook_call_agent(
                         "transportation": rec.get("transportation"),
                     }
                 )
+                if extra_template_fields:
+                    truck_mail_payload.update(extra_template_fields)
 
                 # Base64 encode any attachments for JSON serialization
                 if truck_mail_payload.get("ATTACHMENTS"):

@@ -5,6 +5,8 @@ templates:
   docs_received_status: "app/utils/templates/docs_received_template.html"
   missing_truck: "app/utils/templates/missing_truck_template.html"
   post_acceptance_documents: "app/utils/templates/request_documents_template.html"
+  document_reminder_1: "app/utils/templates/document_reminder_template.html"
+  document_reminder_2: "app/utils/templates/document_reminder_template.html"
   offer_made: "app/utils/templates/offer_made_template.html"
   offer_accepted: "app/utils/templates/offer_accepted_template.html"
 
