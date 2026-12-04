@@ -55,7 +55,8 @@ async def send_alert_to_dale(
         alert_type: str,
         message: str,
         subject: str = None,
-        attachments: list = None
+        attachments: list = None,
+        extra_to: list = None,
 ):
     """
     Send alert to Dale via email.
@@ -65,6 +66,7 @@ async def send_alert_to_dale(
         alert_type: "complete", "offer_rejected", etc.
         message: Alert message body
         subject: Optional custom subject
+        extra_to: Extra recipients added to the usual team list (used by the documents_overdue alert)
     """
     if not subject:
         subject = f"Alert: {alert_type.replace('_', ' ').title()} - REF ID: {record_id}"
@@ -259,16 +261,20 @@ async def send_alert_to_dale(
         <p>{message}</p>
         """
 
+    to_list = [DALE_EMAIL] if isinstance(DALE_EMAIL, str) else list(DALE_EMAIL or [])
+    for email in extra_to or []:
+        if email and email not in to_list:
+            to_list.append(email)
     sendgrid_service = SendGridService()
     send_sendgrid_email(
         service=sendgrid_service,
-        to_email=DALE_EMAIL,
+        to_email=to_list,
         cc_email=CC_EMAIL,
         subject=subject,
         html_content=html_content,
         attachments=attachments,
     )
-    logging.info(f"✅ Alert sent to Dale for record_id={record_id}, alert_type={alert_type}")
+    logging.info(f"✅ Alert sent to Dale for record_id={record_id}, alert_type={alert_type}, to={to_list}")
     print("Alert sent to Dale !!!")
 
 async def store_conversation_message(data: dict, direction: str):

@@ -9,6 +9,7 @@ the signed Bill of Sale, a copy of the driver's license and a copy of the title
     48 h more           -> reminder 2 to the seller
     48 h more           -> no more seller emails; Dale and Kaitlin get one email with the seller's
                            details so they follow up by hand
+    (The delays are REMINDER_1_AFTER / REMINDER_2_AFTER / TEAM_AFTER below; see the TEMPORARY note.)
 
 Rules agreed with the client (Dec 2026):
   * The clock is 48 hours, counted from the latest of: the Bill of Sale email, the last reminder,
@@ -56,7 +57,27 @@ FILENAME_HINTS: Dict[str, tuple] = {
 }
 VISION_LABELS = {"BILL_OF_SALE": "bill_of_sale", "DRIVERS_LICENSE": "drivers_license", "TITLE": "title"}
 
-FOLLOWUP_INTERVAL = timedelta(hours=48)
+def _minutes(env_name: str, default_minutes: float) -> timedelta:
+    try:
+        return timedelta(minutes=float(os.getenv(env_name, default_minutes)))
+    except ValueError:
+        return timedelta(minutes=default_minutes)
+
+
+# ⚠️ TEMPORARY TEST TIMINGS (set Dec 4, 2026 for testing in production; revert afterwards):
+#   reminder 1 after 3 min, reminder 2 after 3 more (6 min), team email after 4 more (10 min),
+#   scheduler every 60 s.
+# PRODUCTION VALUES: 2880 minutes (48 h) for each step and a 3600 s scheduler, i.e.
+#   REMINDER_1_AFTER = _minutes("DOCUMENT_REMINDER_1_AFTER_MINUTES", 2880)
+#   REMINDER_2_AFTER = _minutes("DOCUMENT_REMINDER_2_AFTER_MINUTES", 2880)
+#   TEAM_AFTER       = _minutes("DOCUMENT_TEAM_AFTER_MINUTES", 2880)
+#   DEFAULT_SCHEDULER_SECONDS = 3600
+# The env variables override the defaults without a code change.
+REMINDER_1_AFTER = _minutes("DOCUMENT_REMINDER_1_AFTER_MINUTES", 3)    # after the Bill of Sale email
+REMINDER_2_AFTER = _minutes("DOCUMENT_REMINDER_2_AFTER_MINUTES", 3)    # after reminder 1
+TEAM_AFTER = _minutes("DOCUMENT_TEAM_AFTER_MINUTES", 4)                # after reminder 2
+DEFAULT_SCHEDULER_SECONDS = 60
+STEP_DELAYS = {0: REMINDER_1_AFTER, 1: REMINDER_2_AFTER, 2: TEAM_AFTER}  # by reminders already sent
 MAX_SELLER_REMINDERS = 2
 REMINDER_SUBJECTS = {1: "document_reminder_1", 2: "document_reminder_2"}  # communication_subject keys
 DOCUMENT_EMAIL_SUBJECTS = {"post_acceptance_documents", *REMINDER_SUBJECTS.values()}
@@ -301,7 +322,7 @@ def followup_action(row: dict, now: Optional[datetime] = None) -> Optional[str]:
         return None
     anchors = [requested, _ts(row.get("documents_last_followup_at")), _ts(row.get("documents_last_reply_at")), promised]
     anchor = max(t for t in anchors if t is not None)
-    if now < anchor + FOLLOWUP_INTERVAL:
+    if now < anchor + STEP_DELAYS[count]:
         return None
     if count < MAX_SELLER_REMINDERS:
         return f"reminder_{count + 1}"
@@ -415,6 +436,18 @@ def team_followup_html(row: dict, now: Optional[datetime] = None) -> str:
     """
 
 
+def team_followup_extra_recipients() -> List[str]:
+    """hardcodings.emails.documents_overdue_extra_to in user_config.yaml (testing aid), else []."""
+    try:
+        import yaml
+        with open(os.getenv("USER_CONFIG_PATH"), "r") as f:
+            extra = yaml.safe_load(f)["hardcodings"]["emails"].get("documents_overdue_extra_to") or []
+        return [e for e in extra if isinstance(e, str) and e.strip()]
+    except Exception as e:
+        logging.warning(f"[DOC-FOLLOWUP] could not read documents_overdue_extra_to: {e}")
+        return []
+
+
 async def send_team_followup_request(conn, row: dict, now: Optional[datetime] = None) -> bool:
     """Day 6: tell Dale and Kaitlin to follow up by hand. Marks the lead so nothing else is sent."""
     from app.communication.conversation_repository import send_alert_to_dale
@@ -425,6 +458,7 @@ async def send_team_followup_request(conn, row: dict, now: Optional[datetime] = 
         alert_type=TEAM_ALERT_TYPE,
         message=team_followup_html(row, now),
         subject=f"Manual Follow-up Needed: Seller Documents - REF ID: {record_id}",
+        extra_to=team_followup_extra_recipients(),
     )
     await _set(conn, record_id, "documents_followup_count", MAX_SELLER_REMINDERS + 1)
     await _set(conn, record_id, "documents_last_followup_at", now)
@@ -484,11 +518,11 @@ async def document_followup_loop(interval_seconds: int, initial_delay: int = 60)
 
 
 def start_document_followup_loop() -> Optional[asyncio.Task]:
-    """DOCUMENT_FOLLOWUP_INTERVAL_SECONDS (default 3600); 0 disables the job."""
+    """DOCUMENT_FOLLOWUP_INTERVAL_SECONDS (default DEFAULT_SCHEDULER_SECONDS); 0 disables the job."""
     try:
-        seconds = int(os.getenv("DOCUMENT_FOLLOWUP_INTERVAL_SECONDS", "3600"))
+        seconds = int(os.getenv("DOCUMENT_FOLLOWUP_INTERVAL_SECONDS", str(DEFAULT_SCHEDULER_SECONDS)))
     except ValueError:
-        seconds = 3600
+        seconds = DEFAULT_SCHEDULER_SECONDS
     if seconds <= 0:
         logging.info("[DOC-FOLLOWUP] disabled (DOCUMENT_FOLLOWUP_INTERVAL_SECONDS <= 0)")
         return None
