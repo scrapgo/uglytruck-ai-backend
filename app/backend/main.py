@@ -1,7 +1,9 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import os
+import logging
 import uvicorn
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 load_dotenv()
@@ -21,7 +23,28 @@ from app.routers.webhooks import router as webhooks_router
 from app.database.database import Base, engine
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="UglyTruck AI Automation Services")
+from app.utils.document_followups import ensure_followup_columns, start_document_followup_loop
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Document follow-ups after 'Offer Accepted' (48 h reminders, then the team): the columns they
+    # use are created if missing, then the hourly job starts. Neither may stop the API from starting.
+    try:
+        await ensure_followup_columns()
+    except Exception as e:
+        logging.exception(f"[DOC-FOLLOWUP] could not add follow-up columns: {e}")
+    task = None
+    try:
+        task = start_document_followup_loop()
+    except Exception as e:
+        logging.exception(f"[DOC-FOLLOWUP] could not start the scheduler: {e}")
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="UglyTruck AI Automation Services", lifespan=lifespan)
 
 # ✅ Define allowed origins (frontend URLs)
 # origins = [     # if using subdomain

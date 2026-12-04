@@ -328,6 +328,38 @@ Email body:
 # JSON EXTRACTION (CRITICAL)
 # ============================================================
 
+def build_document_promise_prompt(body_text: str, today) -> str:
+    """
+    After 'Offer Accepted' the seller may answer our documents request with a date instead of the
+    documents ("I'll send them next week"). The follow-up reminders wait for that date.
+    """
+    weekday = today.strftime("%A")
+    return f"""
+Today is {weekday}, {today.isoformat()}.
+
+A truck seller accepted our offer and we asked them to reply with their signed Bill of Sale,
+a copy of their driver's license and a copy of the truck title. Below is the seller's latest reply.
+
+Decide whether the seller says WHEN they will send the documents (or any of them).
+- If yes, give that date as YYYY-MM-DD. Turn relative phrases into real dates:
+  "tomorrow" = the next day; "next week" = the Monday of next week; "this weekend" = the coming
+  Saturday; "in a few days" = 3 days from today; "end of the month" = the last day of this month;
+  "Friday" = the coming Friday. If only a vague delay is given ("soon", "as soon as I can"),
+  use 3 days from today.
+- If the seller does not mention a time for sending the documents, or only says they already
+  sent them, answer null.
+- Never pick a date before today.
+
+Respond strictly in JSON:
+{{"promised_date": "YYYY-MM-DD" or null, "reason": "short explanation"}}
+
+Seller's reply:
+\"\"\"
+{body_text}
+\"\"\"
+"""
+
+
 def extract_json(text: str) -> Dict[str, Any]:
     """
     Safely extract JSON from LLM output.
@@ -564,6 +596,30 @@ async def extract_lead_info_from_email(
         "transmission",
     ]
     return {k: (analysis.get(k) or "").strip() if isinstance(analysis.get(k), str) else analysis.get(k, "") for k in fields}
+
+
+async def extract_document_promise(body_text: str, today=None, provider: str = "openai"):
+    """
+    Date (YYYY-MM-DD string) by which the seller says they will send the documents, or None.
+    Dates before today are ignored (e.g. "I sent them yesterday" is not a promise).
+    """
+    from datetime import date as _date, datetime as _datetime
+    if not body_text or not body_text.strip():
+        return None
+    today = today or _date.today()
+    llm_result = await call_llm(build_document_promise_prompt(body_text, today), provider)
+    analysis = (llm_result or {}).get("analysis") or {}
+    value = analysis.get("promised_date")
+    if not value or str(value).strip().lower() in ("null", "none", ""):
+        return None
+    try:
+        promised = _datetime.strptime(str(value).strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        logging.warning(f"[DOC-FOLLOWUP] LLM returned an unusable promised_date: {value!r}")
+        return None
+    if promised < today:
+        return None
+    return promised.isoformat()
 
 
 async def generate_email_reply(

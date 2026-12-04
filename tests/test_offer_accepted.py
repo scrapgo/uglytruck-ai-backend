@@ -205,6 +205,17 @@ class OfferAcceptedWebhook(unittest.TestCase):
         self.assertEqual([a["filename"] for a in alert["attachments"]], [att["filename"]])
         self.qb_status.assert_not_awaited()  # Quickbase status is left as 'Offer Accepted'
 
+    def test_starts_the_document_followup_clock(self):
+        self.replace(status="Offer Accepted")
+        self.assertIsNotNone(self.row["documents_requested_at"])
+        self.assertEqual(self.row["documents_followup_count"], 0)
+        self.assertIsNone(self.row["documents_promised_at"])
+
+    def test_no_clock_when_the_email_was_not_sent(self):
+        self.row["seller_email"] = None
+        self.replace(status="Offer Accepted")
+        self.assertNotIn("documents_requested_at", self.row)
+
     def test_not_resent_when_an_accepted_lead_is_edited(self):
         self.row["status"] = "Offer Accepted"
         self.replace(status="Offer Accepted", seller_phone="555-0199")
@@ -271,6 +282,8 @@ class SellerSendsDocuments(unittest.TestCase):
             patch.object(wh, "webhook_call_agent", AsyncMock()),
             patch.object(wh, "SendGridService", MagicMock()),
             patch.object(wh, "send_sendgrid_email", send),
+            patch("app.utils.document_followups.classify_document_image", AsyncMock(return_value=None)),
+            patch("app.models.llm.extract_document_promise", AsyncMock(return_value=None)),
         ]
         for p in patches:
             p.start()
@@ -290,6 +303,9 @@ class SellerSendsDocuments(unittest.TestCase):
         self.assertEqual(sorted(a["filename"] for a in forwarded[0]["attachments"]),
                          ["IMG_1234.jpg", "IMG_1235.jpg", "signed bill of sale.jpg"])
         wh.update_quickbase_status.assert_not_awaited()  # status stays 'Offer Accepted'
+        # The document follow-up clock restarted and the named file was recognised.
+        self.assertIsNotNone(row["documents_last_reply_at"])
+        self.assertEqual(row["doc_bill_of_sale_received"], 1)
 
 
 if __name__ == "__main__":
