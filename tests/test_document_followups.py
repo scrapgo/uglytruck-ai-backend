@@ -28,6 +28,16 @@ from tests.test_offer_accepted import lead as base_lead, pdf_pages, RID
 
 T0 = datetime(2026, 12, 1, 10, 0)  # Bill of Sale email sent
 H = timedelta(hours=1)
+_saved_delays = dict(df.STEP_DELAYS)
+
+
+def setUpModule():
+    # The tests describe the production timing (48 h per step) whatever the current defaults are.
+    df.STEP_DELAYS.update({0: 48 * H, 1: 48 * H, 2: 48 * H})
+
+
+def tearDownModule():
+    df.STEP_DELAYS.update(_saved_delays)
 
 
 def lead(**overrides):
@@ -92,6 +102,17 @@ class Timing(unittest.TestCase):
         self.assertIsNone(followup_action(lead(status="Complete"), T0 + 500 * H))
         # Accepted before this feature shipped: no documents_requested_at → never touched.
         self.assertIsNone(followup_action(lead(documents_requested_at=None), T0 + 500 * H))
+
+    def test_each_step_has_its_own_delay(self):
+        with patch.dict(df.STEP_DELAYS, {0: timedelta(minutes=3), 1: timedelta(minutes=3), 2: timedelta(minutes=4)}):
+            m = timedelta(minutes=1)
+            self.assertIsNone(followup_action(lead(), T0 + 2 * m))
+            self.assertEqual(followup_action(lead(), T0 + 3 * m), "reminder_1")
+            row = lead(documents_followup_count=1, documents_last_followup_at=T0 + 3 * m)
+            self.assertEqual(followup_action(row, T0 + 6 * m), "reminder_2")
+            row = lead(documents_followup_count=2, documents_last_followup_at=T0 + 6 * m)
+            self.assertIsNone(followup_action(row, T0 + 9 * m))
+            self.assertEqual(followup_action(row, T0 + 10 * m), "team")
 
     def test_string_timestamps_from_json_work_too(self):
         row = lead(documents_requested_at="2026-12-01T10:00:00", documents_followup_count="0")
@@ -236,7 +257,9 @@ class ReminderEmails(unittest.TestCase):
                          "$4,500", "Dec 01, 2026", "Signed Bill of Sale", "Copy of the truck title", "Quickbase"):
             self.assertIn(expected, alert["message"], expected)
         self.assertEqual(row["documents_followup_count"], 3)
+        self.assertEqual(alert["extra_to"], df.team_followup_extra_recipients())
         self.assertEqual(self.run_pass(row, T0 + 999 * H), [])  # done
+
 
     def test_failed_send_is_retried_next_pass(self):
         self.agent.side_effect = RuntimeError("SendGrid down")
@@ -251,6 +274,20 @@ class ReminderEmails(unittest.TestCase):
         html = team_followup_html(lead(first_name="<b>Bob</b>", documents_followup_count=2), T0 + 144 * H)
         self.assertIn("&lt;b&gt;Bob&lt;/b&gt;", html)
         self.assertNotIn("<b>Bob</b>", html)
+
+
+class TeamEmailRecipients(unittest.TestCase):
+    def test_team_email_recipients(self):
+        """send_alert_to_dale: Dale + Kaitlin always; the documents_overdue extras are added once."""
+        send = MagicMock()
+        with patch.object(cr, "SendGridService", MagicMock()), patch.object(cr, "send_sendgrid_email", send):
+            asyncio.run(cr.send_alert_to_dale(RID, "documents_overdue", "<html></html>", subject="x",
+                                              extra_to=["smartdatabackend@gmail.com", "kaitlin@scrapgo.com"]))
+            asyncio.run(cr.send_alert_to_dale(RID, "offer_rejected", "declined"))
+        first, second = [c.kwargs["to_email"] for c in send.call_args_list]
+        self.assertEqual(first, ["dale@scrapgo.com", "kaitlin@scrapgo.com", "smartdatabackend@gmail.com"])
+        self.assertEqual(second, ["dale@scrapgo.com", "kaitlin@scrapgo.com"])  # other alerts unchanged
+        self.assertEqual(df.team_followup_extra_recipients(), ["smartdatabackend@gmail.com"])
 
 
 class ReminderTemplate(unittest.TestCase):
