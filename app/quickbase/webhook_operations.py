@@ -344,6 +344,7 @@ LEAD_INFO_FIELD_IDS = {
     "model": 10,
     "engine": 13,
     "transmission": 15,
+    "vin": 11,  # optional: written only when the seller gives it
 }
 
 

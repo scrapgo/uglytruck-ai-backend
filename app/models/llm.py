@@ -295,6 +295,7 @@ Below is an email from a truck seller. The email may contain some or all of the 
 - Truck Model
 - Engine
 - Transmission
+- VIN (Vehicle Identification Number, usually 17 characters; copy it exactly as written)
 
 Your job:
 - Carefully read the email body.
@@ -316,7 +317,8 @@ Respond STRICTLY in JSON with this exact schema:
   "make": "",
   "model": "",
   "engine": "",
-  "transmission": ""
+  "transmission": "",
+  "vin": ""
 }}
 
 Email body:
@@ -594,6 +596,7 @@ async def extract_lead_info_from_email(
         "model",
         "engine",
         "transmission",
+        "vin",
     ]
     return {k: (analysis.get(k) or "").strip() if isinstance(analysis.get(k), str) else analysis.get(k, "") for k in fields}
 

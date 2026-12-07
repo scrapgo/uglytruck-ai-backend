@@ -37,8 +37,8 @@
 
               <p>
                 <strong>Truck Details:</strong><br />
-                {{ year }} {{ make }} {{ model }}<br />
-                VIN: {{ vin }}
+                {{ year }} {{ make }} {{ model }}{% if vin %}<br />
+                VIN: {{ vin }}{% endif %}
               </p>
 
               <p>
