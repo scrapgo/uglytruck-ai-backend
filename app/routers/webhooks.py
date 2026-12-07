@@ -1053,6 +1053,8 @@ async def handle_inbound_email_task(record_id, from_email, to_email, subject, te
                     db_updates["engine"] = lead_info["engine"]
                 if lead_info.get("transmission"):
                     db_updates["transmission"] = lead_info["transmission"]
+                if lead_info.get("vin"):
+                    db_updates["vin"] = str(lead_info["vin"]).strip().upper()
 
                 if db_updates:
                     # Update Quickbase
