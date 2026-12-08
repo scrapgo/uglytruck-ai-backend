@@ -19,9 +19,8 @@ hardcodings:
     from: []
     to: ["dale@scrapgo.com", "kaitlin@scrapgo.com"]
     cc: []
-    # ⚠️ TEMPORARY (testing, Dec 4, 2026): extra recipients of the day-6 "Manual Follow-up Needed:
-    # Seller Documents" email only. Set back to [] after testing.
-    documents_overdue_extra_to: ["smartdatabackend@gmail.com"]
+    # Extra recipients of the day-6 "Manual Follow-up Needed: Seller Documents" email only. Keep empty.
+    documents_overdue_extra_to: []
   phone_numbers:
     from: []
     to: []

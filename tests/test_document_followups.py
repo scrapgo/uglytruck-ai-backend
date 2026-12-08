@@ -28,16 +28,6 @@ from tests.test_offer_accepted import lead as base_lead, pdf_pages, RID
 
 T0 = datetime(2026, 12, 1, 10, 0)  # Bill of Sale email sent
 H = timedelta(hours=1)
-_saved_delays = dict(df.STEP_DELAYS)
-
-
-def setUpModule():
-    # The tests describe the production timing (48 h per step) whatever the current defaults are.
-    df.STEP_DELAYS.update({0: 48 * H, 1: 48 * H, 2: 48 * H})
-
-
-def tearDownModule():
-    df.STEP_DELAYS.update(_saved_delays)
 
 
 def lead(**overrides):
@@ -278,16 +268,24 @@ class ReminderEmails(unittest.TestCase):
 
 class TeamEmailRecipients(unittest.TestCase):
     def test_team_email_recipients(self):
-        """send_alert_to_dale: Dale + Kaitlin always; the documents_overdue extras are added once."""
+        """send_alert_to_dale: Dale + Kaitlin always; extra_to entries are added once, never duplicated."""
         send = MagicMock()
         with patch.object(cr, "SendGridService", MagicMock()), patch.object(cr, "send_sendgrid_email", send):
             asyncio.run(cr.send_alert_to_dale(RID, "documents_overdue", "<html></html>", subject="x",
-                                              extra_to=["smartdatabackend@gmail.com", "kaitlin@scrapgo.com"]))
+                                              extra_to=["extra@example.com", "kaitlin@scrapgo.com"]))
             asyncio.run(cr.send_alert_to_dale(RID, "offer_rejected", "declined"))
         first, second = [c.kwargs["to_email"] for c in send.call_args_list]
-        self.assertEqual(first, ["dale@scrapgo.com", "kaitlin@scrapgo.com", "smartdatabackend@gmail.com"])
+        self.assertEqual(first, ["dale@scrapgo.com", "kaitlin@scrapgo.com", "extra@example.com"])
         self.assertEqual(second, ["dale@scrapgo.com", "kaitlin@scrapgo.com"])  # other alerts unchanged
-        self.assertEqual(df.team_followup_extra_recipients(), ["smartdatabackend@gmail.com"])
+
+    def test_production_team_email_goes_to_dale_and_kaitlin_only(self):
+        """user_config.yaml ships with no extra recipients, so the day-6 email reaches only the team."""
+        self.assertEqual(df.team_followup_extra_recipients(), [])
+
+    def test_production_timings(self):
+        """48 h per step, scheduler once an hour."""
+        self.assertEqual(df.STEP_DELAYS, {0: 48 * H, 1: 48 * H, 2: 48 * H})
+        self.assertEqual(df.DEFAULT_SCHEDULER_SECONDS, 3600)
 
 
 class ReminderTemplate(unittest.TestCase):
