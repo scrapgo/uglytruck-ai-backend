@@ -9,7 +9,7 @@ the signed Bill of Sale, a copy of the driver's license and a copy of the title
     48 h more           -> reminder 2 to the seller
     48 h more           -> no more seller emails; Dale and Kaitlin get one email with the seller's
                            details so they follow up by hand
-    (The delays are REMINDER_1_AFTER / REMINDER_2_AFTER / TEAM_AFTER below; see the TEMPORARY note.)
+    (The delays are REMINDER_1_AFTER / REMINDER_2_AFTER / TEAM_AFTER below.)
 
 Rules agreed with the client (Dec 2026):
   * The clock is 48 hours, counted from the latest of: the Bill of Sale email, the last reminder,
@@ -64,19 +64,13 @@ def _minutes(env_name: str, default_minutes: float) -> timedelta:
         return timedelta(minutes=default_minutes)
 
 
-# ⚠️ TEMPORARY TEST TIMINGS (set Dec 4, 2026 for testing in production; revert afterwards):
-#   reminder 1 after 3 min, reminder 2 after 3 more (6 min), team email after 4 more (10 min),
-#   scheduler every 60 s.
-# PRODUCTION VALUES: 2880 minutes (48 h) for each step and a 3600 s scheduler, i.e.
-#   REMINDER_1_AFTER = _minutes("DOCUMENT_REMINDER_1_AFTER_MINUTES", 2880)
-#   REMINDER_2_AFTER = _minutes("DOCUMENT_REMINDER_2_AFTER_MINUTES", 2880)
-#   TEAM_AFTER       = _minutes("DOCUMENT_TEAM_AFTER_MINUTES", 2880)
-#   DEFAULT_SCHEDULER_SECONDS = 3600
-# The env variables override the defaults without a code change.
-REMINDER_1_AFTER = _minutes("DOCUMENT_REMINDER_1_AFTER_MINUTES", 3)    # after the Bill of Sale email
-REMINDER_2_AFTER = _minutes("DOCUMENT_REMINDER_2_AFTER_MINUTES", 3)    # after reminder 1
-TEAM_AFTER = _minutes("DOCUMENT_TEAM_AFTER_MINUTES", 4)                # after reminder 2
-DEFAULT_SCHEDULER_SECONDS = 60
+# Production timings: 48 h (2880 min) per step, scheduler once an hour. The env variables
+# DOCUMENT_REMINDER_1_AFTER_MINUTES / DOCUMENT_REMINDER_2_AFTER_MINUTES / DOCUMENT_TEAM_AFTER_MINUTES /
+# DOCUMENT_FOLLOWUP_INTERVAL_SECONDS override them without a code change (e.g. for a short test).
+REMINDER_1_AFTER = _minutes("DOCUMENT_REMINDER_1_AFTER_MINUTES", 2880)  # 48 h after the Bill of Sale email
+REMINDER_2_AFTER = _minutes("DOCUMENT_REMINDER_2_AFTER_MINUTES", 2880)  # 48 h after reminder 1 (96 h total)
+TEAM_AFTER = _minutes("DOCUMENT_TEAM_AFTER_MINUTES", 2880)              # 48 h after reminder 2 (144 h total)
+DEFAULT_SCHEDULER_SECONDS = 3600
 STEP_DELAYS = {0: REMINDER_1_AFTER, 1: REMINDER_2_AFTER, 2: TEAM_AFTER}  # by reminders already sent
 MAX_SELLER_REMINDERS = 2
 REMINDER_SUBJECTS = {1: "document_reminder_1", 2: "document_reminder_2"}  # communication_subject keys
@@ -437,7 +431,7 @@ def team_followup_html(row: dict, now: Optional[datetime] = None) -> str:
 
 
 def team_followup_extra_recipients() -> List[str]:
-    """hardcodings.emails.documents_overdue_extra_to in user_config.yaml (testing aid), else []."""
+    """hardcodings.emails.documents_overdue_extra_to in user_config.yaml (normally empty), else []."""
     try:
         import yaml
         with open(os.getenv("USER_CONFIG_PATH"), "r") as f:
